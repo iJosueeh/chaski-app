@@ -39,38 +39,40 @@ jobs:
       - name: Expo prebuild
         run: npx expo prebuild --platform android --no-install
 
-      # FIX CRITICO: prebuild regenera android/ y borra proguard-rules.pro.
-      # R8 ofuscaba WorkDatabase_Impl y la app crasheaba al abrir con:
+      # FIX 1: desactivar R8/minify en release.
+      # Con minify activo, R8 ofusca androidx.work.impl.WorkDatabase_Impl y
+      # WorkManager crashea al arrancar:
       #   Failed to create an instance of class androidx.work.impl.WorkDatabase
-      # Room resuelve su implementacion por reflexion -> necesita keep rules.
+      - name: Desactivar minify en release
+        run: |
+          sed -i 's/^android.enableMinifyInReleaseBuilds=.*/android.enableMinifyInReleaseBuilds=false/' android/gradle.properties
+          grep -n 'enableMinifyInReleaseBuilds' android/gradle.properties
+
+      # FIX 2 (defensa en profundidad): keep rules por si se reactiva minify.
       - name: Aplicar reglas ProGuard para Room y WorkManager
         run: |
           cat >> android/app/proguard-rules.pro <<'EOF'
 
-          # Room + WorkManager (obligatorio con R8/minify activo)
+          # Room + WorkManager
           -keep class androidx.room.** { *; }
           -keep class * extends androidx.room.RoomDatabase { *; }
           -keep @androidx.room.Entity class * { *; }
           -keep @androidx.room.Dao class * { *; }
           -keep @androidx.room.Database class * { *; }
           -dontwarn androidx.room.**
-
           -keep class androidx.work.** { *; }
           -keep class * extends androidx.work.ListenableWorker { *; }
           -keep class androidx.work.impl.WorkDatabase_Impl { *; }
           -keep class androidx.work.impl.** { *; }
           -dontwarn androidx.work.**
-
           -keep class androidx.startup.** { *; }
           -keep class * implements androidx.startup.Initializer { *; }
-
           -keep class androidx.sqlite.** { *; }
           -dontwarn androidx.sqlite.**
           -keep class expo.modules.** { *; }
           -dontwarn expo.modules.**
           EOF
-          echo "--- reglas aplicadas ---"
-          tail -25 android/app/proguard-rules.pro
+          echo "reglas ProGuard aplicadas"
 
       - name: Build release APK
         env:
@@ -80,6 +82,16 @@ jobs:
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
+
+      - name: Verify no minify in APK
+        run: |
+          ls -lh android/app/build/outputs/apk/release/
+          if [ -f android/app/build/outputs/mapping/release/mapping.txt ]; then
+            echo "ADVERTENCIA: mapping.txt existe (minify podria estar activo)"
+            wc -l android/app/build/outputs/mapping/release/mapping.txt
+          else
+            echo "OK: sin mapping.txt -> minify desactivado"
+          fi
 
       - name: Prepare APK
         run: |
@@ -98,10 +110,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.1-apk
-          name: 'Chaski Serie AX - APK (fix crash Room/R8)'
+          name: 'Chaski Serie AX - APK'
           body: |
             APK de Chaski (Serie AX) para Android.
 
-            **Corrige el crash al abrir:** reglas ProGuard para Room y WorkManager.
+            Corrige el crash al abrir la app (R8 ofuscaba las clases de Room
+            que usa WorkManager).
           files: out/chaski-SerieAX.apk
           make_latest: true
