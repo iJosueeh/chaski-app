@@ -24,12 +24,6 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Verificar Android SDK del runner
-        run: |
-          echo "SDK: $ANDROID_SDK_ROOT"
-          ls "$ANDROID_SDK_ROOT/ndk" 2>/dev/null || echo "sin ndk"
-          ls "$ANDROID_SDK_ROOT/platforms" 2>/dev/null || echo "sin platforms"
-
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
@@ -44,6 +38,39 @@ jobs:
 
       - name: Expo prebuild
         run: npx expo prebuild --platform android --no-install
+
+      # FIX CRITICO: prebuild regenera android/ y borra proguard-rules.pro.
+      # R8 ofuscaba WorkDatabase_Impl y la app crasheaba al abrir con:
+      #   Failed to create an instance of class androidx.work.impl.WorkDatabase
+      # Room resuelve su implementacion por reflexion -> necesita keep rules.
+      - name: Aplicar reglas ProGuard para Room y WorkManager
+        run: |
+          cat >> android/app/proguard-rules.pro <<'EOF'
+
+          # Room + WorkManager (obligatorio con R8/minify activo)
+          -keep class androidx.room.** { *; }
+          -keep class * extends androidx.room.RoomDatabase { *; }
+          -keep @androidx.room.Entity class * { *; }
+          -keep @androidx.room.Dao class * { *; }
+          -keep @androidx.room.Database class * { *; }
+          -dontwarn androidx.room.**
+
+          -keep class androidx.work.** { *; }
+          -keep class * extends androidx.work.ListenableWorker { *; }
+          -keep class androidx.work.impl.WorkDatabase_Impl { *; }
+          -keep class androidx.work.impl.** { *; }
+          -dontwarn androidx.work.**
+
+          -keep class androidx.startup.** { *; }
+          -keep class * implements androidx.startup.Initializer { *; }
+
+          -keep class androidx.sqlite.** { *; }
+          -dontwarn androidx.sqlite.**
+          -keep class expo.modules.** { *; }
+          -dontwarn expo.modules.**
+          EOF
+          echo "--- reglas aplicadas ---"
+          tail -25 android/app/proguard-rules.pro
 
       - name: Build release APK
         env:
@@ -70,11 +97,11 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0-apk
-          name: 'Chaski Serie AX - APK'
+          tag_name: v1.0.1-apk
+          name: 'Chaski Serie AX - APK (fix crash Room/R8)'
           body: |
             APK de Chaski (Serie AX) para Android.
 
-            Toca `chaski-SerieAX.apk` abajo para descargarlo.
+            **Corrige el crash al abrir:** reglas ProGuard para Room y WorkManager.
           files: out/chaski-SerieAX.apk
           make_latest: true
